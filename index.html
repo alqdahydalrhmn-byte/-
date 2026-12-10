@@ -174,29 +174,39 @@
 
   // ===== التسجيل الصوتي =====
   let rec = null, recChunks = [], recTimer = null, recStart = 0, recCancel = false;
-  let player = null, playingBtn = null;
+  let player = null, playingBtn = null, recStarting = false;
 
   const fmt = (s) => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 
   async function startRec() {
-    if (!room || me.banned || rec) return;
+    if (!room || me.banned || rec || recStarting) return;
     if (!navigator.mediaDevices || !window.MediaRecorder) {
       $("notice").textContent = "المتصفح لا يدعم التسجيل الصوتي";
       return;
     }
     $("notice").textContent = "";
+    recStarting = true;
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (e) {
+      recStarting = false;
       $("notice").textContent = "لازم تسمح للمايك من إعدادات المتصفح";
       return;
     }
     const rRoom = room;
     const opts = { audioBitsPerSecond: 16000 };
-    const mt = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t));
+    const mt = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find((t) => MediaRecorder.isTypeSupported(t));
     if (mt) opts.mimeType = mt;
-    rec = new MediaRecorder(stream, opts);
+    try {
+      rec = new MediaRecorder(stream, opts);
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop());
+      recStarting = false;
+      $("notice").textContent = "تعذّر بدء التسجيل (" + (e.name || e.message) + ")";
+      return;
+    }
+    recStarting = false;
     recChunks = []; recCancel = false;
     rec.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
     rec.onstop = async () => {
@@ -204,11 +214,14 @@
       clearInterval(recTimer);
       $("recbar").classList.add("hide");
       $("mic").classList.remove("rec");
-      const type = (rec && rec.mimeType) || "audio/webm";
-      const dur = Math.round((Date.now() - recStart) / 1000);
+      let type = (rec && rec.mimeType) || mt || "audio/webm";
+      if (!type.startsWith("audio/")) type = "audio/webm";
+      const dur = Math.max(1, Math.round((Date.now() - recStart) / 1000));
+      const chunks = recChunks;
       rec = null;
-      if (recCancel || !recChunks.length || dur < 1) return;
-      await sendVoice(new Blob(recChunks, { type }), dur, rRoom);
+      if (recCancel || !chunks.length) return;
+      if (Date.now() - recStart < 700) { $("notice").textContent = "التسجيل قصير، اضغط واتكلم ثم اضغط مرة ثانية للإرسال"; return; }
+      await sendVoice(new Blob(chunks, { type }), dur, rRoom);
     };
     rec.start();
     recStart = Date.now();
@@ -227,6 +240,8 @@
     rec.stop();
   }
   async function sendVoice(blob, dur, rRoom) {
+    let vid = null;
+    $("notice").textContent = "جاري إرسال الصوت...";
     try {
       const data = await new Promise((res, rej) => {
         const r = new FileReader();
@@ -236,11 +251,19 @@
       });
       if (data.length > 900000) { $("notice").textContent = "التسجيل كبير، سجّل مدة أقصر"; return; }
       const v = await addDoc(collection(db, "voices"), { data, uid: user.uid, t: serverTimestamp() });
+      vid = v.id;
       await addDoc(collection(db, "messages"), {
         text: "🎤 رسالة صوتية", voice: v.id, dur, room: rRoom,
         uid: user.uid, name: me.name, handle: me.handle, t: serverTimestamp()
       });
-    } catch (e) { $("notice").textContent = "تعذّر إرسال الصوت (" + (e.code || e.message) + ")"; }
+      $("notice").textContent = "";
+    } catch (e) {
+      if (vid) deleteDoc(doc(db, "voices", vid)).catch(() => {});
+      const code = e.code || e.message;
+      $("notice").textContent = code === "permission-denied"
+        ? "قواعد Firestore ترفض الصوت (" + (vid ? "messages" : "voices") + "): عدّل القواعد"
+        : "تعذّر إرسال الصوت (" + code + ")";
+    }
   }
   async function playVoice(id, btn) {
     if (player) {
@@ -503,4 +526,4 @@
   });
 </script>
 </body>
-  </html>
+</html>
