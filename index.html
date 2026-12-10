@@ -45,15 +45,21 @@
   .act.del { color: var(--red); line-height: 0; }
   .act.del svg { width: 16px; height: 16px; }
   .vbtn { color: var(--ac); font-weight: 700; padding: 6px 2px; font-size: 16px; }
+  .pic { display: block; margin-top: 6px; max-width: 100%; max-height: 280px; border-radius: 10px; background: var(--bg); min-width: 120px; min-height: 80px; object-fit: contain; cursor: zoom-in; }
+  #viewer { position: fixed; inset: 0; z-index: 10; background: rgba(0,0,0,.92); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  #viewer img { max-width: 100%; max-height: 100%; border-radius: 8px; }
   #notice { color: var(--red); font-size: 13px; padding: 0 14px 6px; }
   #bottom { background: var(--s); border-top: 1px solid var(--line); padding: 10px 14px; }
   #chips { display: flex; gap: 8px; margin-bottom: 10px; justify-content: flex-end; }
   .chip { border: 1px solid var(--ac2); border-radius: 999px; padding: 6px 16px; color: var(--ac); }
-  #recbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; color: var(--red); font-size: 15px; font-weight: 700; }
+  #recbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; color: var(--red); font-size: 15px; font-weight: 700; }
+  #rtime { flex: 1; }
   #rcancel { color: var(--mut); font-size: 14px; padding: 4px 8px; }
-  #form { display: flex; gap: 10px; }
+  #sendv { padding: 8px 16px; }
+  #form { display: flex; gap: 8px; }
   #text { flex: 1; min-width: 0; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); }
-  #mic { width: 48px; flex: none; display: grid; place-items: center; border: 1px solid var(--ac2); border-radius: 12px; color: var(--ac); }
+  .tool { width: 46px; flex: none; display: grid; place-items: center; border: 1px solid var(--ac2); border-radius: 12px; color: var(--ac); }
+  .tool:disabled { opacity: .5; }
   #mic.rec { background: var(--red); border-color: var(--red); color: #fff; animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: .6; } }
   nav { display: flex; justify-content: space-around; padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--s); border-top: 1px solid var(--line); color: var(--mut); }
@@ -101,9 +107,12 @@
         <div id="recbar" class="hide">
           <span id="rtime">● 0:00</span>
           <button id="rcancel">إلغاء</button>
+          <button class="main-btn" id="sendv">إرسال الصوت</button>
         </div>
         <div id="form">
-          <button id="mic" aria-label="تسجيل صوتي"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+          <button class="tool" id="mic" aria-label="تسجيل صوتي"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+          <button class="tool" id="imgBtn" aria-label="إرسال صورة"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 9"/></svg></button>
+          <input type="file" id="imgIn" accept="image/*" class="hide">
           <input id="text" placeholder="اكتب رسالتك..." maxlength="500" autocomplete="off">
           <button class="main-btn" id="send"><svg viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>إرسال</button>
         </div>
@@ -124,6 +133,8 @@
   </nav>
 </div>
 
+<div id="viewer" class="hide"><img id="viewerImg" alt="الصورة"></div>
+
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
   import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
@@ -143,6 +154,8 @@
   const ROOM_SIZE = 10;
   const MAX_STRIKES = 3;
   const MAX_REC = 20;
+  const MAX_IMG_SIDE = 1024;
+  const MAX_IMG_CHARS = 800000;
   const BAD_WORDS = ["كلمة_ممنوعة_1", "كلمة_ممنوعة_2"];
   const ROOMS = [["عام","💬"],["أنمي","🎌"],["كوري","🎬"],["هوليوود","🍿"],["سيارات","🚗"],["سكيت بورد","🛹"],["دراجات","🚴"],["ببجي","🎮"],["تقنية","💻"]];
   const QUICK = ["هلا", "كيفكم", "يلا"];
@@ -214,18 +227,20 @@
       clearInterval(recTimer);
       $("recbar").classList.add("hide");
       $("mic").classList.remove("rec");
+      $("imgBtn").disabled = false;
       let type = (rec && rec.mimeType) || mt || "audio/webm";
       if (!type.startsWith("audio/")) type = "audio/webm";
       const dur = Math.max(1, Math.round((Date.now() - recStart) / 1000));
       const chunks = recChunks;
       rec = null;
       if (recCancel || !chunks.length) return;
-      if (Date.now() - recStart < 700) { $("notice").textContent = "التسجيل قصير، اضغط واتكلم ثم اضغط مرة ثانية للإرسال"; return; }
+      if (Date.now() - recStart < 700) { $("notice").textContent = "التسجيل قصير، سجّل مدة أطول ثم اضغط إرسال الصوت"; return; }
       await sendVoice(new Blob(chunks, { type }), dur, rRoom);
     };
     rec.start();
     recStart = Date.now();
     $("mic").classList.add("rec");
+    $("imgBtn").disabled = true;
     $("recbar").classList.remove("hide");
     $("rtime").textContent = "● 0:00";
     recTimer = setInterval(() => {
@@ -287,6 +302,78 @@
       btn.textContent = btn.dataset.l;
       player = null; playingBtn = null;
     }
+  }
+  // ==============================
+
+  // ===== إرسال الصور =====
+  const imgCache = new Map();
+
+  function loadImage(file) {
+    return new Promise((res, rej) => {
+      const url = URL.createObjectURL(file);
+      const im = new Image();
+      im.onload = () => { URL.revokeObjectURL(url); res(im); };
+      im.onerror = () => { URL.revokeObjectURL(url); rej(new Error("bad-image")); };
+      im.src = url;
+    });
+  }
+  // يصغّر الصورة ويضغطها لتناسب حد Firestore (أقل من 1MB)
+  async function compressImage(file) {
+    const im = await loadImage(file);
+    let scale = Math.min(1, MAX_IMG_SIDE / Math.max(im.naturalWidth, im.naturalHeight));
+    let quality = 0.8;
+    for (let i = 0; i < 6; i++) {
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(im.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(im.naturalHeight * scale));
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(im, 0, 0, c.width, c.height);
+      const data = c.toDataURL("image/jpeg", quality);
+      if (data.length <= MAX_IMG_CHARS) return data;
+      scale *= 0.8; quality = Math.max(0.5, quality - 0.1);
+    }
+    throw new Error("too-big");
+  }
+  async function sendImage(file) {
+    if (!file || !room || me.banned) return;
+    if (!file.type.startsWith("image/")) { $("notice").textContent = "الملف المختار ليس صورة"; return; }
+    const rRoom = room;
+    let iid = null;
+    $("notice").textContent = "جاري إرسال الصورة...";
+    $("imgBtn").disabled = true;
+    try {
+      const data = await compressImage(file);
+      const v = await addDoc(collection(db, "images"), { data, uid: user.uid, t: serverTimestamp() });
+      iid = v.id;
+      await addDoc(collection(db, "messages"), {
+        text: "🖼 صورة", image: v.id, room: rRoom,
+        uid: user.uid, name: me.name, handle: me.handle, t: serverTimestamp()
+      });
+      $("notice").textContent = "";
+    } catch (e) {
+      if (iid) deleteDoc(doc(db, "images", iid)).catch(() => {});
+      const code = e.code || e.message;
+      $("notice").textContent = code === "permission-denied"
+        ? "قواعد Firestore ترفض الصور (" + (iid ? "messages" : "images") + "): عدّل القواعد"
+        : code === "too-big" ? "الصورة كبيرة جداً، جرّب صورة ثانية"
+        : code === "bad-image" ? "تعذّر قراءة الصورة"
+        : "تعذّر إرسال الصورة (" + code + ")";
+    } finally {
+      $("imgBtn").disabled = !!rec;
+    }
+  }
+  async function getImageData(id) {
+    if (imgCache.has(id)) return imgCache.get(id);
+    const s = await getDoc(doc(db, "images", id));
+    const a = s.exists() && s.data().data;
+    if (typeof a !== "string" || !a.startsWith("data:image/")) throw new Error("unavailable");
+    imgCache.set(id, a);
+    return a;
+  }
+  function openViewer(src) {
+    $("viewerImg").src = src;
+    $("viewer").classList.remove("hide");
   }
   // ==============================
 
@@ -388,6 +475,13 @@
           t.dataset.l = "▶ 🎤 " + t.dataset.d;
           t.textContent = t.dataset.l;
           t.onclick = () => playVoice(m.voice, t);
+        } else if (m.image) {
+          t = document.createElement("img");
+          t.className = "pic";
+          t.alt = "صورة من " + m.name;
+          if (imgCache.has(m.image)) t.src = imgCache.get(m.image);
+          else getImageData(m.image).then((src) => { t.src = src; }).catch(() => { t.replaceWith(Object.assign(document.createElement("div"), { textContent: "الصورة غير متاحة" })); });
+          t.onclick = () => t.src && openViewer(t.src);
         } else {
           t = document.createElement("div"); t.textContent = m.text;
         }
@@ -432,6 +526,7 @@
     try {
       await deleteDoc(doc(db, "messages", m.id));
       if (m.voice) { try { await deleteDoc(doc(db, "voices", m.voice)); } catch (e) {} }
+      if (m.image) { try { await deleteDoc(doc(db, "images", m.image)); imgCache.delete(m.image); } catch (e) {} }
     }
     catch (e) { $("notice").textContent = "تعذّر الحذف (" + e.code + ")"; }
   }
@@ -462,8 +557,18 @@
     signOut(auth);
   };
   $("send").onclick = () => send();
-  $("mic").onclick = () => { if (rec) rec.stop(); else startRec(); };
+  // زر المايك: يبدأ التسجيل فقط، والإرسال من زر "إرسال الصوت"
+  $("mic").onclick = () => { if (!rec) startRec(); };
+  $("sendv").onclick = () => { if (rec) rec.stop(); };
   $("rcancel").onclick = cancelRec;
+  // زر الصورة: يفتح المعرض/الكاميرا
+  $("imgBtn").onclick = () => $("imgIn").click();
+  $("imgIn").onchange = (e) => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    sendImage(f);
+  };
+  $("viewer").onclick = () => $("viewer").classList.add("hide");
   $("text").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) send(); };
   $("back").onclick = () => {
     cancelRec();
