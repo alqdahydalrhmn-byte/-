@@ -44,12 +44,18 @@
   .act { color: var(--mut); font-size: 12px; padding: 0; }
   .act.del { color: var(--red); line-height: 0; }
   .act.del svg { width: 16px; height: 16px; }
+  .vbtn { color: var(--ac); font-weight: 700; padding: 6px 2px; font-size: 16px; }
   #notice { color: var(--red); font-size: 13px; padding: 0 14px 6px; }
   #bottom { background: var(--s); border-top: 1px solid var(--line); padding: 10px 14px; }
   #chips { display: flex; gap: 8px; margin-bottom: 10px; justify-content: flex-end; }
   .chip { border: 1px solid var(--ac2); border-radius: 999px; padding: 6px 16px; color: var(--ac); }
+  #recbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; color: var(--red); font-size: 15px; font-weight: 700; }
+  #rcancel { color: var(--mut); font-size: 14px; padding: 4px 8px; }
   #form { display: flex; gap: 10px; }
   #text { flex: 1; min-width: 0; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); }
+  #mic { width: 48px; flex: none; display: grid; place-items: center; border: 1px solid var(--ac2); border-radius: 12px; color: var(--ac); }
+  #mic.rec { background: var(--red); border-color: var(--red); color: #fff; animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .6; } }
   nav { display: flex; justify-content: space-around; padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--s); border-top: 1px solid var(--line); color: var(--mut); }
   nav .on { color: var(--ac); }
   #profile { padding: 28px 18px; text-align: center; }
@@ -92,7 +98,12 @@
       <div id="bottom">
         <div id="notice" role="alert"></div>
         <div id="chips"></div>
+        <div id="recbar" class="hide">
+          <span id="rtime">● 0:00</span>
+          <button id="rcancel">إلغاء</button>
+        </div>
         <div id="form">
+          <button id="mic" aria-label="تسجيل صوتي"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
           <input id="text" placeholder="اكتب رسالتك..." maxlength="500" autocomplete="off">
           <button class="main-btn" id="send"><svg viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>إرسال</button>
         </div>
@@ -131,6 +142,7 @@
 
   const ROOM_SIZE = 10;
   const MAX_STRIKES = 3;
+  const MAX_REC = 20;
   const BAD_WORDS = ["كلمة_ممنوعة_1", "كلمة_ممنوعة_2"];
   const ROOMS = [["عام","💬"],["أنمي","🎌"],["كوري","🎬"],["هوليوود","🍿"],["سيارات","🚗"],["سكيت بورد","🛹"],["دراجات","🚴"],["ببجي","🎮"],["تقنية","💻"]];
   const QUICK = ["هلا", "كيفكم", "يلا"];
@@ -157,6 +169,101 @@
   }
   function stopPresence() {
     if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null; }
+  }
+  // ==============================
+
+  // ===== التسجيل الصوتي =====
+  let rec = null, recChunks = [], recTimer = null, recStart = 0, recCancel = false;
+  let player = null, playingBtn = null;
+
+  const fmt = (s) => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+
+  async function startRec() {
+    if (!room || me.banned || rec) return;
+    if (!navigator.mediaDevices || !window.MediaRecorder) {
+      $("notice").textContent = "المتصفح لا يدعم التسجيل الصوتي";
+      return;
+    }
+    $("notice").textContent = "";
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      $("notice").textContent = "لازم تسمح للمايك من إعدادات المتصفح";
+      return;
+    }
+    const rRoom = room;
+    const opts = { audioBitsPerSecond: 16000 };
+    const mt = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t));
+    if (mt) opts.mimeType = mt;
+    rec = new MediaRecorder(stream, opts);
+    recChunks = []; recCancel = false;
+    rec.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
+    rec.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      clearInterval(recTimer);
+      $("recbar").classList.add("hide");
+      $("mic").classList.remove("rec");
+      const type = (rec && rec.mimeType) || "audio/webm";
+      const dur = Math.round((Date.now() - recStart) / 1000);
+      rec = null;
+      if (recCancel || !recChunks.length || dur < 1) return;
+      await sendVoice(new Blob(recChunks, { type }), dur, rRoom);
+    };
+    rec.start();
+    recStart = Date.now();
+    $("mic").classList.add("rec");
+    $("recbar").classList.remove("hide");
+    $("rtime").textContent = "● 0:00";
+    recTimer = setInterval(() => {
+      const s = Math.floor((Date.now() - recStart) / 1000);
+      $("rtime").textContent = "● " + fmt(s);
+      if (s >= MAX_REC && rec) rec.stop();
+    }, 250);
+  }
+  function cancelRec() {
+    if (!rec) return;
+    recCancel = true;
+    rec.stop();
+  }
+  async function sendVoice(blob, dur, rRoom) {
+    try {
+      const data = await new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(r.result);
+        r.onerror = rej;
+        r.readAsDataURL(blob);
+      });
+      if (data.length > 900000) { $("notice").textContent = "التسجيل كبير، سجّل مدة أقصر"; return; }
+      const v = await addDoc(collection(db, "voices"), { data, uid: user.uid, t: serverTimestamp() });
+      await addDoc(collection(db, "messages"), {
+        text: "🎤 رسالة صوتية", voice: v.id, dur, room: rRoom,
+        uid: user.uid, name: me.name, handle: me.handle, t: serverTimestamp()
+      });
+    } catch (e) { $("notice").textContent = "تعذّر إرسال الصوت (" + (e.code || e.message) + ")"; }
+  }
+  async function playVoice(id, btn) {
+    if (player) {
+      player.pause(); player = null;
+      const same = playingBtn === btn;
+      if (playingBtn) playingBtn.textContent = playingBtn.dataset.l;
+      playingBtn = null;
+      if (same) return;
+    }
+    btn.textContent = "...";
+    try {
+      const s = await getDoc(doc(db, "voices", id));
+      const a = s.exists() && s.data().data;
+      if (typeof a !== "string" || !a.startsWith("data:audio/")) { btn.textContent = "غير متاح"; return; }
+      player = new Audio(a);
+      playingBtn = btn;
+      btn.textContent = "⏸ " + btn.dataset.d;
+      player.onended = () => { btn.textContent = btn.dataset.l; player = null; playingBtn = null; };
+      await player.play();
+    } catch (e) {
+      btn.textContent = btn.dataset.l;
+      player = null; playingBtn = null;
+    }
   }
   // ==============================
 
@@ -244,13 +351,23 @@
         if (mine) {
           x.className = "act del"; x.setAttribute("aria-label", "حذف الرسالة");
           x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
-          x.onclick = () => removeMsg(m.id);
+          x.onclick = () => removeMsg(m);
         } else {
           x.className = "act"; x.textContent = "تبليغ";
           x.onclick = () => report(m);
         }
         top.appendChild(x);
-        const t = document.createElement("div"); t.textContent = m.text;
+        let t;
+        if (m.voice) {
+          t = document.createElement("button");
+          t.className = "vbtn";
+          t.dataset.d = fmt(m.dur || 0);
+          t.dataset.l = "▶ 🎤 " + t.dataset.d;
+          t.textContent = t.dataset.l;
+          t.onclick = () => playVoice(m.voice, t);
+        } else {
+          t = document.createElement("div"); t.textContent = m.text;
+        }
         d.append(top, t);
         $("chat").appendChild(d);
       });
@@ -265,7 +382,7 @@
     me.strikes = (me.strikes || 0) + 1;
     me.banned = me.strikes >= MAX_STRIKES;
     await updateDoc(doc(db, "users", user.uid), { strikes: me.strikes, banned: me.banned });
-    if (me.banned) { stopPresence(); if (stopRoom) stopRoom(); if (stopAll) stopAll(); show("banned"); }
+    if (me.banned) { cancelRec(); stopPresence(); if (stopRoom) stopRoom(); if (stopAll) stopAll(); show("banned"); }
     return MAX_STRIKES - me.strikes;
   }
 
@@ -287,9 +404,12 @@
     } catch (e) { $("notice").textContent = "تعذّر الإرسال (" + e.code + ")"; }
   }
 
-  async function removeMsg(id) {
+  async function removeMsg(m) {
     if (!confirm("حذف هذه الرسالة؟")) return;
-    try { await deleteDoc(doc(db, "messages", id)); }
+    try {
+      await deleteDoc(doc(db, "messages", m.id));
+      if (m.voice) { try { await deleteDoc(doc(db, "voices", m.voice)); } catch (e) {} }
+    }
     catch (e) { $("notice").textContent = "تعذّر الحذف (" + e.code + ")"; }
   }
 
@@ -313,13 +433,21 @@
 
   $("in").onclick = () => signInWithPopup(auth, new GoogleAuthProvider()).catch((e) => ($("err").textContent = e.code));
   $("out").onclick = $("out2").onclick = async () => {
+    cancelRec();
     stopPresence();
     await setStatus("offline");
     signOut(auth);
   };
   $("send").onclick = () => send();
+  $("mic").onclick = () => { if (rec) rec.stop(); else startRec(); };
+  $("rcancel").onclick = cancelRec;
   $("text").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) send(); };
-  $("back").onclick = () => { if (stopRoom) stopRoom(); room = null; view("rooms"); };
+  $("back").onclick = () => {
+    cancelRec();
+    if (player) { player.pause(); player = null; playingBtn = null; }
+    if (stopRoom) stopRoom();
+    room = null; view("rooms");
+  };
   $("nRooms").onclick = () => view("rooms");
   $("nProf").onclick = $("pBtn").onclick = () => view("profile");
   $("sBtn").onclick = () => {
