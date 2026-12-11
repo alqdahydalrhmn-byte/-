@@ -68,6 +68,8 @@
   #profile { padding: 28px 18px; text-align: center; }
   #profile p { color: var(--mut); }
   #profile .main-btn { margin: 6px 4px; }
+  .mention { color: var(--ac); font-weight: 700; }
+  #unameIn { width: 100%; max-width: 320px; padding: 12px 14px; margin: 8px 0; border-radius: 12px; border: 1px solid var(--line); background: var(--s); text-align: left; }
 </style>
 </head>
 <body>
@@ -82,6 +84,14 @@
   <h2>تم حظر حسابك</h2>
   <p>بسبب تكرار المخالفات. إذا كنت تعتقد أنه خطأ، تواصل مع الإدارة.</p>
   <button class="main-btn" id="out2">تسجيل الخروج</button>
+</div>
+
+<div id="uname" class="center hide">
+  <h2>اختر اسم المستخدم</h2>
+  <p>اسم فريد يُستخدم للمنشن بـ @ (حروف إنجليزية صغيرة وأرقام و _ ، من 3 إلى 20)</p>
+  <input id="unameIn" dir="ltr" placeholder="مثال: ahmed_99" maxlength="20" autocomplete="off" autocapitalize="none">
+  <p id="unameErr" style="color:var(--red)"></p>
+  <button class="main-btn" id="unameBtn">حفظ</button>
 </div>
 
 <div id="app" class="hide">
@@ -124,8 +134,10 @@
     <div id="profile" class="hide">
       <h2 id="pname"></h2>
       <p id="pid"></p>
+      <p id="puname"></p>
       <p id="pmail"></p>
       <button class="main-btn" id="notifBtn">🔔 تفعيل الإشعارات</button>
+      <button class="main-btn" id="notifToggle"></button>
       <button class="main-btn" id="out">تسجيل الخروج</button>
     </div>
   </main>
@@ -181,7 +193,8 @@
       const registration = await navigator.serviceWorker.register("./firebase-messaging-sw.js");
       const token = await getToken(getMessaging(app), { vapidKey: VAPID_KEY, serviceWorkerRegistration: registration });
       if (token) {
-        await setDoc(doc(db, "users", user.uid), { fcmToken: token }, { merge: true });
+        await setDoc(doc(db, "users", user.uid), { fcmToken: token, notifEnabled: true }, { merge: true });
+        me.fcmToken = token; me.notifEnabled = true; updateNotifUI();
         btn.textContent = "✅ الإشعارات مفعّلة";
       } else {
         btn.textContent = "تعذّر الحصول على التوكن";
@@ -190,6 +203,58 @@
       console.error(e);
       btn.textContent = "تعذّر التفعيل (" + (e.code || e.message) + ")";
     }
+  }
+  // ==============================
+
+  function updateNotifUI() {
+    $("notifToggle").textContent = me.notifEnabled === false
+      ? "🔕 إشعارات المنشن متوقفة (اضغط للتشغيل)"
+      : "🔔 إشعارات المنشن مفعّلة (اضغط للإيقاف)";
+  }
+  async function toggleNotifs() {
+    const next = me.notifEnabled === false;
+    try {
+      await setDoc(doc(db, "users", user.uid), { notifEnabled: next }, { merge: true });
+      me.notifEnabled = next;
+      updateNotifUI();
+    } catch (e) { console.warn("toggle", e.code); }
+  }
+
+  // ===== اسم المستخدم =====
+  const UNAME_RE = /^[a-z0-9_]{3,20}$/;
+  // أسماء رسمية تُمنع كما هي أو مع أرقام/شرطات (admin_1 , r00t ...)
+  const RESERVED = ["admin", "administrator", "root", "superuser", "sysadmin", "moderator", "mod", "mods", "owner", "founder", "staff", "team", "system", "support", "help", "helpdesk", "info", "contact", "official", "service", "security", "abuse", "postmaster", "webmaster", "noreply", "dardatha", "dardasha", "everyone", "here", "all", "channel", "null", "undefined"];
+  // كلمات يُمنع وجودها داخل أي اسم (تُوحي بأنه حساب الإدارة)
+  const BLOCKED_PARTS = ["admin", "moderator", "official", "support", "staff", "dardatha", "dardasha"];
+  function isReserved(name) {
+    const stripped = name.replace(/[_0-9]/g, "");
+    const leet = name.replace(/0/g, "o").replace(/1/g, "i").replace(/3/g, "e").replace(/4/g, "a").replace(/5/g, "s").replace(/7/g, "t").replace(/_/g, "");
+    return [name, stripped, leet].some((v) => RESERVED.includes(v) || BLOCKED_PARTS.some((w) => v.includes(w)));
+  }
+  async function claimUsername(raw) {
+    const name = raw.trim().toLowerCase().replace(/^@/, "");
+    if (!UNAME_RE.test(name)) throw new Error("invalid");
+    if (isReserved(name)) throw new Error("reserved");
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, "usernames", name);
+      const snap = await tx.get(ref);
+      const mine = await tx.get(doc(db, "users", user.uid));
+      if (mine.exists() && mine.data().username) throw new Error("already");
+      if (snap.exists()) throw new Error("taken");
+      tx.set(ref, { uid: user.uid });
+      tx.set(doc(db, "users", user.uid), { username: name }, { merge: true });
+    });
+    me.username = name;
+  }
+  // يلوّن @المنشن داخل الرسالة
+  function renderText(el, text) {
+    text.split(/(@[a-z0-9_]{3,20})/gi).forEach((part) => {
+      if (/^@[a-z0-9_]{3,20}$/i.test(part)) {
+        const sp = document.createElement("span");
+        sp.className = "mention"; sp.textContent = part;
+        el.appendChild(sp);
+      } else el.appendChild(document.createTextNode(part));
+    });
   }
   // ==============================
 
@@ -301,7 +366,7 @@
       vid = v.id;
       await addDoc(collection(db, "messages"), {
         text: "🎤 رسالة صوتية", voice: v.id, dur, room: rRoom,
-        uid: user.uid, name: me.name, handle: me.handle, t: serverTimestamp()
+        uid: user.uid, name: me.name, handle: me.handle, username: me.username || null, t: serverTimestamp()
       });
       $("notice").textContent = "";
     } catch (e) {
@@ -380,7 +445,7 @@
       iid = v.id;
       await addDoc(collection(db, "messages"), {
         text: "🖼 صورة", image: v.id, room: rRoom,
-        uid: user.uid, name: me.name, handle: me.handle, t: serverTimestamp()
+        uid: user.uid, name: me.name, handle: me.handle, username: me.username || null, t: serverTimestamp()
       });
       $("notice").textContent = "";
     } catch (e) {
@@ -410,7 +475,7 @@
   // ==============================
 
   function show(id) {
-    ["login", "banned", "app"].forEach((s) => $(s).classList.toggle("hide", s !== id));
+    ["login", "banned", "uname", "app"].forEach((s) => $(s).classList.toggle("hide", s !== id));
   }
   function view(v) {
     ["rooms", "chatView", "profile"].forEach((x) => $(x).classList.toggle("hide", x !== v));
@@ -487,7 +552,7 @@
         const d = document.createElement("div");
         d.className = "msg" + (mine ? " mine" : "");
         const top = document.createElement("div"); top.className = "top";
-        const n = document.createElement("span"); n.textContent = m.name + " " + (m.handle || "");
+        const n = document.createElement("span"); n.textContent = m.name + " " + (m.username ? "@" + m.username : (m.handle || ""));
         top.appendChild(n);
         const x = document.createElement("button");
         if (mine) {
@@ -515,7 +580,7 @@
           else getImageData(m.image).then((src) => { t.src = src; }).catch(() => { t.replaceWith(Object.assign(document.createElement("div"), { textContent: "الصورة غير متاحة" })); });
           t.onclick = () => t.src && openViewer(t.src);
         } else {
-          t = document.createElement("div"); t.textContent = m.text;
+          t = document.createElement("div"); renderText(t, m.text || "");
         }
         d.append(top, t);
         $("chat").appendChild(d);
@@ -549,7 +614,7 @@
     }
     $("text").value = "";
     try {
-      await addDoc(collection(db, "messages"), { text, room, uid: user.uid, name: me.name, handle: me.handle, t: serverTimestamp() });
+      await addDoc(collection(db, "messages"), { text, room, uid: user.uid, name: me.name, handle: me.handle, username: me.username || null, t: serverTimestamp() });
     } catch (e) { $("notice").textContent = "تعذّر الإرسال (" + e.code + ")"; }
   }
 
@@ -590,6 +655,18 @@
   };
   $("send").onclick = () => send();
   $("notifBtn").onclick = enableNotifications;
+  $("notifToggle").onclick = toggleNotifs;
+  $("unameBtn").onclick = async () => {
+    $("unameErr").textContent = "";
+    try { await claimUsername($("unameIn").value); startApp(); }
+    catch (e) {
+      $("unameErr").textContent = e.message === "taken" ? "الاسم مأخوذ، جرّب غيره"
+        : e.message === "reserved" ? "هذا الاسم محجوز، اختر غيره"
+        : e.message === "already" ? "حسابك عنده اسم مستخدم ولا يمكن تغييره"
+        : e.message === "invalid" ? "الاسم غير صالح (حروف إنجليزية صغيرة وأرقام و _ ، 3 إلى 20)"
+        : "تعذّر الحفظ (" + (e.code || e.message) + ")";
+    }
+  };
   // زر المايك: يبدأ التسجيل فقط، والإرسال من زر "إرسال الصوت"
   $("mic").onclick = () => { if (!rec) startRec(); };
   $("sendv").onclick = () => { if (rec) rec.stop(); };
@@ -645,7 +722,15 @@
       return show("login");
     }
     if (me.banned) return show("banned");
+    if (!me.username) return show("uname");
+    startApp();
+  });
+
+  function startApp() {
+    const u = user;
     $("pname").textContent = me.name;
+    $("puname").textContent = "@" + me.username;
+    updateNotifUI();
     $("pid").textContent = "ID: " + me.handle;
     $("pmail").textContent = u.email || "";
     $("notifBtn").textContent = me.fcmToken && "Notification" in window && Notification.permission === "granted" ? "✅ الإشعارات مفعّلة" : "🔔 تفعيل الإشعارات";
@@ -662,7 +747,7 @@
       });
       renderRooms();
     });
-  });
+  }
 </script>
 </body>
-                                            </html>
+                                                                                                                </html>
