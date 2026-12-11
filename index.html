@@ -17,6 +17,7 @@
   .center { margin: auto; text-align: center; padding: 24px; }
   .center p { color: var(--mut); }
   .main-btn { background: linear-gradient(135deg, var(--ac2), var(--ac)); color: #06231d; font-weight: 700; padding: 12px 22px; border-radius: 12px; box-shadow: 0 0 14px rgba(95,214,189,.35); display: inline-flex; gap: 8px; align-items: center; }
+  .main-btn:disabled { opacity: .6; }
   #app { flex: 1; display: flex; flex-direction: column; min-height: 0; }
   header { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; background: var(--s); border-bottom: 1px solid var(--line); }
   .brand { display: flex; align-items: center; gap: 10px; color: var(--ac); }
@@ -66,6 +67,7 @@
   nav .on { color: var(--ac); }
   #profile { padding: 28px 18px; text-align: center; }
   #profile p { color: var(--mut); }
+  #profile .main-btn { margin: 6px 4px; }
 </style>
 </head>
 <body>
@@ -123,6 +125,7 @@
       <h2 id="pname"></h2>
       <p id="pid"></p>
       <p id="pmail"></p>
+      <button class="main-btn" id="notifBtn">🔔 تفعيل الإشعارات</button>
       <button class="main-btn" id="out">تسجيل الخروج</button>
     </div>
   </main>
@@ -139,6 +142,7 @@
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
   import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
   import { getFirestore, collection, doc, addDoc, getDoc, setDoc, updateDoc, getDocs, deleteDoc, runTransaction, query, where, orderBy, limit, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+  import { getMessaging, getToken } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging.js";
 
   const app = initializeApp({
     apiKey: "AIzaSyDQEtO8_dYyV-s2L8GA7Cy95xhtfc1nLfI",
@@ -160,6 +164,34 @@
   const ROOMS = [["عام","💬"],["أنمي","🎌"],["كوري","🎬"],["هوليوود","🍿"],["سيارات","🚗"],["سكيت بورد","🛹"],["دراجات","🚴"],["ببجي","🎮"],["تقنية","💻"]];
   const QUICK = ["هلا", "كيفكم", "يلا"];
   let user = null, me = null, room = null, stopRoom = null, stopAll = null, last = {}, counts = {};
+
+  // ===== الإشعارات =====
+  const VAPID_KEY = "BIcH0Og7xHeq52SfuiYCYPWYlk5Mr15X9CRea66d49_JVbdE9GeOf5ghmHAxZECOm0wAunRJbRpUACY3r0VYkXg";
+
+  async function enableNotifications() {
+    const btn = $("notifBtn");
+    if (!("Notification" in window) || !("serviceWorker" in navigator)) {
+      btn.textContent = "الإشعارات غير مدعومة في هذا المتصفح";
+      btn.disabled = true;
+      return;
+    }
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") { btn.textContent = "🔕 تم رفض الإذن"; return; }
+      const registration = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
+      const token = await getToken(getMessaging(app), { vapidKey: VAPID_KEY, serviceWorkerRegistration: registration });
+      if (token) {
+        await setDoc(doc(db, "users", user.uid), { fcmToken: token }, { merge: true });
+        btn.textContent = "✅ الإشعارات مفعّلة";
+      } else {
+        btn.textContent = "تعذّر الحصول على التوكن";
+      }
+    } catch (e) {
+      console.error(e);
+      btn.textContent = "تعذّر التفعيل (" + (e.code || e.message) + ")";
+    }
+  }
+  // ==============================
 
   // ===== الحالة (Presence) =====
   let presenceTimer = null;
@@ -557,6 +589,7 @@
     signOut(auth);
   };
   $("send").onclick = () => send();
+  $("notifBtn").onclick = enableNotifications;
   // زر المايك: يبدأ التسجيل فقط، والإرسال من زر "إرسال الصوت"
   $("mic").onclick = () => { if (!rec) startRec(); };
   $("sendv").onclick = () => { if (rec) rec.stop(); };
@@ -615,6 +648,7 @@
     $("pname").textContent = me.name;
     $("pid").textContent = "ID: " + me.handle;
     $("pmail").textContent = u.email || "";
+    $("notifBtn").textContent = me.fcmToken && "Notification" in window && Notification.permission === "granted" ? "✅ الإشعارات مفعّلة" : "🔔 تفعيل الإشعارات";
     show("app");
     startPresence();
     view("rooms");
@@ -631,4 +665,4 @@
   });
 </script>
 </body>
-</html>
+  </html>
